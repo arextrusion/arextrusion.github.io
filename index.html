@@ -72,7 +72,7 @@ nav.open{display:flex}.mi{border-bottom:1px solid var(--rule)}.mi>button{width:1
 .hero :focus-visible,.facts :focus-visible{outline-color:#fff}
 .facts{background:#081730;color:#fff;padding:0 var(--pad)}.facts ul{display:grid;grid-template-columns:repeat(3,1fr);gap:0 32px;border-top:1px solid #28456a}
 .facts li{padding:24px 0;font-weight:600}.facts span{display:block;font-weight:400;font-size:15px;color:#b4c8dd}
-@media(min-width:861px) and (max-width:1120px){.hero .lead{max-width:37vw}.hero .acts{flex-direction:column;align-items:flex-start}}
+@media(min-width:861px){#gl-hero{left:22%;width:78%}.hero::after{background:linear-gradient(90deg,#081730 22%,rgb(8 23 48/.78) 33%,rgb(8 23 48/0) 56%)}}@media(min-width:861px) and (max-width:1120px){.hero .lead{max-width:37vw}.hero .acts{flex-direction:column;align-items:flex-start}}
 @media(max-width:860px){.hero::after{background:linear-gradient(#081730 0,rgb(8 23 48/.7) 34%,rgb(8 23 48/0) 48%)}.hero .in{justify-content:flex-start;min-height:0;padding:34px 0 min(108vw,560px)}.hero .poster{top:auto;bottom:0;right:4%;width:92%;transform:none}}
 @media(max-width:600px){.facts ul{grid-template-columns:1fr;padding:10px 0}.facts li{padding:9px 0}.hero .btn{flex:1 1 200px}}
 </style>
@@ -459,7 +459,7 @@ $('form').addEventListener('submit',e=>{
 $('edit').addEventListener('click',()=>{$('done').hidden=true;$('form').hidden=false;$('f-name').focus()});
 }
 </script>
-<script type="module" src="js/scene.js"></script>
+<script type="module" src="js/scene.js?v=2"></script>
 
 </body>
 </html>
