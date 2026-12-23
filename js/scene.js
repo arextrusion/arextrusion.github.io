@@ -16,6 +16,7 @@ const R = new T.WebGLRenderer({ antialias: true, alpha: true, powerPreference: '
 R.toneMapping = T.ACESFilmicToneMapping; R.shadowMap.enabled = true; R.shadowMap.type = T.PCFSoftShadowMap; R.shadowMap.autoUpdate = false;
 R.setClearColor(0, 0);
 let ratio = Math.min(devicePixelRatio || 1, small ? 1.6 : 1.75), bw = 0, bh = 0;
+const fit = (w, h) => { if (w !== bw || h !== bh) { bw = w; bh = h; R.setSize(w, h, false); } };
 const env = (() => { // a small studio: soft walls and four light panels
   const s = new T.Scene(), box = new T.BoxGeometry(), wall = new T.Mesh(box, new T.MeshBasicMaterial({ color: 0x8b98a8, side: T.BackSide })); wall.scale.set(20, 12, 20); s.add(wall);
   for (const [x, y, z, a, b, c, i] of [[0, 5.9, 0, 9, .1, 6, 9], [-9.8, 2, 2, .1, 6, 9, 5], [9.8, 1, -3, .1, 5, 5, 3.4], [2, 2, -9.8, 8, 3, .1, 2.6]]) { const m = new T.Mesh(box, new T.MeshBasicMaterial({ color: col('#fff').multiplyScalar(i) })); m.position.set(x, y, z); m.scale.set(a, b, c); s.add(m); }
@@ -36,7 +37,7 @@ class View {
   draw(dt) {
     this.t += dt; this.tick?.(this.t, dt);
     if (this.canvas.width !== this.w || this.canvas.height !== this.h) { this.canvas.width = this.w; this.canvas.height = this.h; }
-    if (this.w > bw || this.h > bh) { bw = Math.max(bw, this.w); bh = Math.max(bh, this.h); R.setSize(bw, bh, false); }
+    if (this.w > bw || this.h > bh) fit(Math.max(bw, this.w), Math.max(bh, this.h));
     R.setViewport(0, 0, this.w, this.h); R.setScissor(0, 0, this.w, this.h); R.setScissorTest(true);
     R.shadowMap.needsUpdate = this.dirty; this.dirty = false; R.clear(); R.render(this.scene, this.cam);
     this.ctx.clearRect(0, 0, this.w, this.h); this.ctx.drawImage(R.domElement, 0, bh - this.h, this.w, this.h, 0, 0, this.w, this.h);
@@ -45,8 +46,8 @@ class View {
 let last = 0, running = false, slow = 0;
 function loop(now) {
   const live = views.filter(v => v.on); if (!live.length || document.hidden || api.paused) { running = false; return; }
-  const raw = (now - last) / 1000, dt = clamp(raw, 0, .05); last = now; live.forEach(v => v.draw(dt));
-  if (raw > .034 && raw < .5) { if (++slow > 45 && ratio > 1) { ratio = Math.max(1, ratio - .35); slow = 0; views.forEach(v => { v.size(); v.dirty = true; }); } } else slow = Math.max(0, slow - 1);
+  const raw = (now - last) / 1000, dt = clamp(raw, 0, .05); last = now; fit(Math.max(...live.map(v => v.w)), Math.max(...live.map(v => v.h))); live.forEach(v => v.draw(dt));
+  if (raw > (ratio > 1 ? .034 : .045) && raw < .5) { if (++slow > 45 && ratio > .85) { ratio = ratio > 1 ? Math.max(1, ratio - .35) : .85; slow = 0; views.forEach(v => { v.size(); v.dirty = true; }); } } else slow = Math.max(0, slow - 1);
   if (calm) { running = false; return; } requestAnimationFrame(loop);
 }
 function wake() { if (!running && !api.paused) { running = true; last = performance.now(); requestAnimationFrame(loop); } }
@@ -66,7 +67,12 @@ function model(name) { // Blender z-up to three y-up
   })).forEach(([k, b]) => { const m = new T.Mesh(b, PAINT[k]); m.castShadow = m.receiveShadow = true; g.add(m); });
   return g;
 }
-const pelletGeo = (seg = small ? 8 : 11) => new T.LatheGeometry([[0, -.44], [.37, -.44], [.465, -.35], [.485, -.25], [.485, .25], [.465, .35], [.37, .44], [0, .44]].map(p => new T.Vector2(...p)), seg);
+const pelletGeo = (seg = small ? 7 : 8) => { // smooth cylinder with one bevel and no zero-area triangles
+  const g = new T.LatheGeometry([[0, -.44], [.385, -.44], [.485, -.27], [.485, .27], [.385, .44], [0, .44]].map(p => new T.Vector2(...p)), seg), p = g.attributes.position, o = [], ix = g.index.array, A = V(), B = V(), D = V();
+  for (let i = 0; i < ix.length; i += 3) { A.fromBufferAttribute(p, ix[i]); B.fromBufferAttribute(p, ix[i + 1]).sub(A); D.fromBufferAttribute(p, ix[i + 2]).sub(A); if (B.cross(D).lengthSq() > 1e-9) o.push(ix[i], ix[i + 1], ix[i + 2]); }
+  g.setIndex(o); return g; };
+const caster = m => { const c = new T.InstancedMesh(new T.CylinderGeometry(.47, .47, .88, 6, 1), new T.MeshBasicMaterial(), m.count), n = m.count; c.instanceMatrix = m.instanceMatrix; c.castShadow = true; c.frustumCulled = false; c.count = 0; c.onBeforeShadow = () => { c.count = n; }; c.onAfterShadow = () => { c.count = 0; }; m.castShadow = false; m.parent.add(c); return m; };
+const matte = (c, e) => { const m = new T.MeshLambertMaterial(); m.color.setRGB(...c); m.emissive.setRGB(...e); return m; }; // cheap floor: lit colour, shadow colour
 const shadowFloor = (o = .22, s = 60) => { const m = new T.Mesh(new T.PlaneGeometry(s, s), new T.ShadowMaterial({ opacity: o, color: '#0a1a33' })); m.rotation.x = -Math.PI / 2; m.receiveShadow = true; return m; };
 const M4 = new T.Matrix4(), Q = new T.Quaternion(), Q2 = new T.Quaternion(), P1 = V(), S1 = V();
 
@@ -76,27 +82,33 @@ function hero(canvas) {
   const all = d.n, step = small ? 1.5 : 1, n = Math.floor(all / step), K = .1 * (small ? 1.14 : 1);
   const p = dec(d.p, Int16Array), q = dec(d.q, Int16Array), c = dec(d.c, Uint8Array);
   v.scene.background = null; v.scene.fog = new T.Fog('#0a1d3a', 12, 24);
-  const floor = new T.Mesh(new T.CircleGeometry(40, 48), std('#041b38', .85, 0, { envMapIntensity: .1 })); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; v.scene.add(floor);
-  const glowA = new T.PointLight('#1f9bff', 13, 14), glowB = new T.PointLight('#8ccb52', 9, 14); glowA.position.set(-6, 2.6, 3); glowB.position.set(6, 2.4, -2.5); v.scene.add(glowA, glowB);
-  const mesh = new T.InstancedMesh(pelletGeo(), std('#fff', .34), n); mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false;
-  const pos = new Float32Array(n * 3), quat = new Float32Array(n * 4), from = new Float32Array(n * 3), delay = new Float32Array(n), ang = new Float32Array(n), off = new Float32Array(n * 3), vel = new Float32Array(n * 3), C = new T.Color();
+  const floor = new T.Mesh(new T.PlaneGeometry(52, 52, 52, 52), matte([0.0180, 0.0269, 0.0521], [0.0412, 0.0584, 0.1089])); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; v.scene.add(floor);
+  // a blue and a green lamp, painted into the colours once instead of lit on every pixel
+  const glow = [['#1f9bff', 13, V(-6, 2.6, 3)], ['#8ccb52', 9, V(6, 2.4, -2.5)]].map(([c, i, p]) => [col(c).multiplyScalar(i / 1.86), p]);
+  const lamp = (x, y, z, flat, out) => { out.setScalar(flat ? 1 : 1.09); for (const [c, p] of glow) { const X = p.x - x, Y = p.y - y, Z = p.z - z, d = Math.hypot(X, Y, Z), k = clamp(1 - (d / 14) ** 4) ** 2 / (d * d) * (flat ? Y / d : .15 + .35 * Y / d); out.r += c.r * k; out.g += c.g * k; out.b += c.b * k; } return out; };
+  { const g = floor.geometry.attributes.position, a = new Float32Array(g.count * 3), c = new T.Color(); for (let i = 0; i < g.count; i++) lamp(g.getX(i), 0, -g.getY(i), true, c).toArray(a, i * 3); floor.geometry.setAttribute('color', new T.BufferAttribute(a, 3)); floor.material.vertexColors = true; }
+  const mesh = new T.InstancedMesh(pelletGeo(ratio > 1.3 ? 8 : 6), std('#fff', .34), n), L = new T.Color(); mesh.receiveShadow = true; mesh.frustumCulled = false;
+  const pos = new Float32Array(n * 3), quat = new Float32Array(n * 4), from = new Float32Array(n * 3), delay = new Float32Array(n), ang = new Float32Array(n), off = new Float32Array(n * 3), vel = new Float32Array(n * 3), was = new Uint8Array(n), C = new T.Color();
+  const turn = j => ((Math.atan2(-p[j * 3 + 1], p[j * 3]) + Math.PI * 2.5) % (Math.PI * 2)) / (Math.PI * 2), order = Array.from({ length: n }, (_, i) => Math.floor(i * step)).map(j => [j, turn(j)]).sort((a, b) => a[1] - b[1]);
   for (let i = 0; i < n; i++) {
-    const j = Math.floor(i * step); pos[i * 3] = p[j * 3] / 6000; pos[i * 3 + 1] = p[j * 3 + 2] / 6000; pos[i * 3 + 2] = -p[j * 3 + 1] / 6000;
+    const j = order[i][0]; pos[i * 3] = p[j * 3] / 6000; pos[i * 3 + 1] = p[j * 3 + 2] / 6000; pos[i * 3 + 2] = -p[j * 3 + 1] / 6000;
     quat[i * 4] = q[j * 4] / 32000; quat[i * 4 + 1] = q[j * 4 + 2] / 32000; quat[i * 4 + 2] = -q[j * 4 + 1] / 32000; quat[i * 4 + 3] = q[j * 4 + 3] / 32000;
-    const a = Math.atan2(pos[i * 3 + 2], pos[i * 3]); ang[i] = ((a + Math.PI * 2.5) % (Math.PI * 2)) / (Math.PI * 2);
+    ang[i] = order[i][1];
     delay[i] = ang[i] * 1.5 + rnd() * .55 + pos[i * 3 + 1] * .9; const r = 1 + rnd() * .22; from[i * 3] = pos[i * 3] * r + (rnd() - .5) * .8; from[i * 3 + 1] = 5 + rnd() * 5; from[i * 3 + 2] = pos[i * 3 + 2] * r + (rnd() - .5) * 1.4;
-    C.setRGB(c[j * 3] / 255, c[j * 3 + 1] / 255, c[j * 3 + 2] / 255, T.SRGBColorSpace); const h = {}; C.getHSL(h); C.setHSL(h.h, Math.min(1, h.s * 1.12), clamp(h.l * (h.h > .5 ? 1.2 : .9) + (rnd() - .5) * .035)); mesh.setColorAt(i, C);
+    C.setRGB(c[j * 3] / 255, c[j * 3 + 1] / 255, c[j * 3 + 2] / 255, T.SRGBColorSpace); const h = {}; C.getHSL(h); C.setHSL(h.h, Math.min(1, h.s * 1.12), clamp(h.l * (h.h > .5 ? 1.2 : .9) + (rnd() - .5) * .035)); mesh.setColorAt(i, C.multiply(lamp(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], false, L)));
   }
-  v.scene.add(mesh); const FALL = .62, END = 3.1; let settled = false, hits = false; const ray = new T.Raycaster(), ptr = new T.Vector2(9, 9), plane = new T.Plane(V(0, 1, 0), -.1), hit = V(), look = { x: 0, y: 0, tx: 0, ty: 0 };
+  v.scene.add(mesh); caster(mesh); const FALL = .62, END = 3.1; let settled = false, full = true, odd = 0, hits = false; const ray = new T.Raycaster(), ptr = new T.Vector2(9, 9), plane = new T.Plane(V(0, 1, 0), -.1), hit = V(), look = { x: 0, y: 0, tx: 0, ty: 0 };
   const sec = canvas.parentElement; if (!calm) {
-    sec.addEventListener('pointermove', e => { const r = canvas.getBoundingClientRect(); ptr.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2); look.tx = ptr.x; look.ty = ptr.y; hits = e.pointerType !== 'touch' || true; });
+    sec.addEventListener('pointermove', e => { const r = canvas.getBoundingClientRect(); ptr.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2); look.tx = Math.max(-1, ptr.x); look.ty = ptr.y; hits = e.pointerType !== 'touch' || true; });
     sec.addEventListener('pointerleave', () => { ptr.set(9, 9); look.tx = look.ty = 0; hits = false; });
   }
   function place(t, dt) {
     if (hits && settled) { ray.setFromCamera(ptr, v.cam); hits = !!ray.ray.intersectPlane(plane, hit); }
-    const wave = settled ? ((t - END) * .16) % 1.5 : -1; let moving = !settled;
+    const wave = settled ? ((t - END) * .16) % 1.5 : -1; let moving = !settled, lo = n, hi = -1; const all = full || !settled; full = !settled;
     for (let i = 0; i < n; i++) {
-      const a = i * 3; let x = pos[a], y = pos[a + 1], z = pos[a + 2], k = 1;
+      const a = i * 3; if (!all) { // at rest, only touch the granules that are moving
+        const w = wave - ang[i], near = hits && (pos[a] - hit.x) ** 2 + (pos[a + 2] - hit.z) ** 2 < .8, on = (w > 0 && w < .09) || near || off[a] || off[a + 1] || off[a + 2] || vel[a] || vel[a + 1] || vel[a + 2]; if (!on && !was[i]) continue; was[i] = on ? 1 : 0; } if (i < lo) lo = i; hi = i;
+      let x = pos[a], y = pos[a + 1], z = pos[a + 2], k = 1;
       if (!settled) {
         const s = (t - delay[i]) / FALL; k = clamp(s); if (s <= 0) { x = from[a]; y = from[a + 1]; z = from[a + 2]; } else if (s < 1) { const g = s * s; x = mix(from[a], x, s); z = mix(from[a + 2], z, s); y = mix(from[a + 1], y, g); } else { const b = (s - 1) * FALL; y += Math.abs(Math.sin(b * 15)) * .16 * Math.exp(-b * 9); }
       } else {
@@ -108,9 +120,9 @@ function hero(canvas) {
       Q.set(quat[i * 4], quat[i * 4 + 1], quat[i * 4 + 2], quat[i * 4 + 3]); if (k < 1) { Q2.setFromAxisAngle(S1.set(Math.sin(i), Math.cos(i * 1.7), Math.sin(i * 2.3)).normalize(), (1 - k) * 7); Q.premultiply(Q2); }
       mesh.setMatrixAt(i, M4.compose(P1.set(x, y, z), Q, S1.setScalar(K)));
     }
-    mesh.instanceMatrix.needsUpdate = true; v.dirty = true; return moving;
+    if (hi >= lo) { if (!all) mesh.instanceMatrix.addUpdateRange(lo * 16, (hi - lo + 1) * 16); mesh.instanceMatrix.needsUpdate = true; if (all || (odd ^= 1)) v.dirty = true; } return moving;
   }
-  v.layout = () => { const wide = v.cw > 860; v.wide = wide; v.cam.fov = wide ? 30 : 34; if (wide) v.cam.setViewOffset(v.cw, v.ch, -v.cw * .232, 0, v.cw, v.ch); else v.cam.setViewOffset(v.cw, v.ch, 0, -v.ch * .235, v.cw, v.ch); };
+  v.layout = () => { const wide = innerWidth > 860; v.wide = wide; v.cam.fov = wide ? 30 : 34; if (wide) { const W = v.cw / .78; v.cam.setViewOffset(W, v.ch, -W * .012, 0, v.cw, v.ch); } else v.cam.setViewOffset(v.cw, v.ch, 0, -v.ch * .235, v.cw, v.ch); };
   let rest = 0; v.tick = (t, dt) => {
     if (calm) { settled = true; t = v.t = END; }
     if (!settled && t > END) settled = true;
@@ -132,7 +144,7 @@ function dragTurn(el, st, lim) { let id = null, x = 0, y = 0; el.style.touchActi
   el.addEventListener('keydown', e => { const k = { ArrowLeft: -.25, ArrowRight: .25 }[e.key]; if (k) { e.preventDefault(); st.a += k; if (lim) st.a = clamp(st.a, -lim, lim); wake(); } }); }
 function stage(canvas) {
   const v = new View(canvas, { fov: 28, shadow: 4.4, key: [-4.5, 9, 5.5], power: 2.5, ambient: .62 }), N = DATA.shapes.volt.n, g = new T.Group(); v.scene.add(g, shadowFloor(.3));
-  const mesh = new T.InstancedMesh(pelletGeo(small ? 7 : 9), std('#fff', .34), N); mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false; g.add(mesh);
+  const mesh = new T.InstancedMesh(pelletGeo(), std('#fff', .34), N); mesh.receiveShadow = true; mesh.frustumCulled = false; g.add(mesh); caster(mesh);
   const cache = {}, shape = k => cache[k] ??= (() => { const s = DATA.shapes[k], p = dec(s.p, Int16Array), d = dec(s.d, Int8Array), a = dec(s.a, Uint8Array), K = s.r * 1.56, P = new Float32Array(N * 3), W = new Float32Array(N * 4), Z = V(0, 0, 1), nn = V();
     for (let i = 0; i < N; i++) { nn.set(d[i * 3], d[i * 3 + 2], -d[i * 3 + 1]).normalize(); Q.setFromUnitVectors(Z, nn); Q2.setFromAxisAngle(Z, rnd() * 6.28); Q.multiply(Q2); W.set([Q.x, Q.y, Q.z, Q.w], i * 4); for (const [e, x] of [[0, p[i * 3] / 4000 + nn.x * K * .18], [1, p[i * 3 + 2] / 4000 + nn.y * K * .18 + .06], [2, -p[i * 3 + 1] / 4000 + nn.z * K * .18]]) P[i * 3 + e] = x; }
     return { P, W, a, K }; })();
@@ -157,13 +169,13 @@ function stage(canvas) {
 function plant(canvas, sec) {
   const v = new View(canvas, { fov: 30, shadow: 11, key: [-7, 14, 10], power: 2.7, ambient: .36 }), s = v.scene; v.key.shadow.camera.far = 50; v.key.shadow.radius = 4; s.fog = new T.Fog('#dbe4ec', 34, 90);
   const navy = std('#143660', .38, .25), steel = std('#c3ccd5', .28, .75), white = std('#f4f7f9', .5), lime = std('#8ccb52', .42), green = std('#1f9652', .42), blue = std('#1d66a8', .4), dark = std('#1d2632', .5, .3), hot = std('#ff8a3c', .5, 0, { emissive: '#ff5a10', emissiveIntensity: .8 });
-  const glass = new T.MeshStandardMaterial({ color: '#cfe6f5', transparent: true, opacity: .2, roughness: .08, metalness: .1, depthWrite: false, side: T.DoubleSide }), water = new T.MeshStandardMaterial({ color: '#4aa3dc', transparent: true, opacity: .5, roughness: .1, metalness: .1, depthWrite: false });
+  const glass = new T.MeshStandardMaterial({ color: '#cfe6f5', transparent: true, opacity: .2, roughness: .08, metalness: .1, depthWrite: false, side: T.DoubleSide, forceSinglePass: true }), water = new T.MeshStandardMaterial({ color: '#4aa3dc', transparent: true, opacity: .5, roughness: .1, metalness: .1, depthWrite: false });
   const add = (geo, mat, x = 0, y = 0, z = 0, par = s, sh = true) => { const m = new T.Mesh(geo, mat); m.position.set(x, y, z); if (sh && mat !== glass && mat !== water) m.castShadow = m.receiveShadow = true; par.add(m); return m; };
   const box = (w, h, d, mat, x, y, z, par) => add(new T.BoxGeometry(w, h, d), mat, x, y, z, par), cyl = (r, h, mat, x, y, z, par, r2 = r, seg = 32) => add(new T.CylinderGeometry(r2, r, h, seg), mat, x, y, z, par);
   const put = (n, k, x, y, z, ry = 0, par = s) => { const m = model(n); m.scale.setScalar(k); m.position.set(x, y, z); m.rotation.y = ry; par.add(m); return m; }, spin = [];
   const legs = (x0, x1, z, h) => { for (const x of [x0, x1]) for (const q of [-z, z]) box(.16, h, .16, navy, x, h / 2, q); };
-  const f = new T.Mesh(new T.PlaneGeometry(240, 120), std('#b9c8d6', .8, 0, { envMapIntensity: .5 })); f.rotation.x = -Math.PI / 2; f.receiveShadow = true; s.add(f);
-  const mat = new T.Mesh(new T.PlaneGeometry(58, 6.4), std('#ccd8e3', .8, 0, { envMapIntensity: .5 })); mat.rotation.x = -Math.PI / 2; mat.position.set(24, .012, 0); mat.receiveShadow = true; s.add(mat); for (const z of [-3.2, 3.2]) { const l = new T.Mesh(new T.PlaneGeometry(58, .1), lime); l.rotation.x = -Math.PI / 2; l.position.set(24, .02, z); s.add(l); }
+  const f = new T.Mesh(new T.PlaneGeometry(240, 120), matte([0.5258, 0.6167, 0.6000], [0.7698, 0.8932, 1.0525])); f.rotation.x = -Math.PI / 2; f.receiveShadow = true; s.add(f);
+  const mat = new T.Mesh(new T.PlaneGeometry(58, 6.4), matte([0.6264, 0.6761, 0.7600], [0.9457, 1.0466, 1.2055])); mat.rotation.x = -Math.PI / 2; mat.position.set(24, .012, 0); mat.receiveShadow = true; s.add(mat); for (const z of [-3.2, 3.2]) { const l = new T.Mesh(new T.PlaneGeometry(58, .1), lime); l.rotation.x = -Math.PI / 2; l.position.set(24, .02, z); s.add(l); }
   const pallet = (x, z, w = 3, d = 2.6) => { for (let i = 0; i < 5; i++) box(w, .09, d / 7, std('#b98f5f', .8), x, .42, z - d / 2 + (i + .5) * d / 5); for (const q of [-1, 0, 1]) box(.24, .36, d, std('#a57b4c', .85), x + q * (w / 2 - .14), .19, z); };
   // raw material
   pallet(-1.6, -.9, 3.4, 2.4); put('drum', .42, -2.5, .47, -1); put('drum', .42, -.7, .47, -1.1, 1); put('battery', .56, -2.7, 0, 1.5, .3); const sk = put('sack', .58, -.6, 0, 1.3, -.25); sk.rotation.x = -.12; put('battery', .56, -4.6, 0, .7, -.4); for (const [y, z] of [[.42, -2.5], [.42, -1.62], [1.18, -2.06]]) { const p = put('pipe', .44, -5, y, z, 0); p.rotation.y = Math.PI / 2; }
@@ -197,7 +209,7 @@ function plant(canvas, sec) {
   const heap = new T.InstancedMesh(pelletGeo(7), std('#fff', .35), 420); heap.castShadow = heap.receiveShadow = true; s.add(heap); const PC = ['#1d66a8', '#1f9652', '#8ccb52', '#2f86c9']; for (let i = 0; i < 420; i++) { const r = Math.sqrt(rnd()) * 1, a = rnd() * 6.28; Q.setFromEuler(new T.Euler(rnd() * 6, rnd() * 6, rnd() * 6)); heap.setMatrixAt(i, M4.compose(P1.set(Y + Math.cos(a) * r, 1.22 + (1 - r * r) * .42 + rnd() * .05, Math.sin(a) * r), Q, S1.setScalar(.15))); heap.setColorAt(i, col(PC[i % 4])); }
   pallet(Y + 3.6, 0, 3.2, 2.8); for (let i = 0; i < 8; i++) { const b = put('sack', .5, Y + 3.6 + (i % 2 ? .82 : -.82) - .0, .62 + Math.floor(i / 2) * .42, .92, 0); b.rotation.set(-Math.PI / 2, 0, i % 4 > 1 ? .04 : -.04); }
   // tubes between machines
-  const tubes = [[V(G + .3, .75, 0), V(G + 1.6, .8, 0), V(G + 3.0, 2.6, 0), V(G + 4.2, 3.5, 0), V(W - 2.2, 3.3, 0), V(W - 1.9, 2.6, 0)], [V(W + 2.2, 1.7, 0), V(W + 3, 1.6, 0), V(W + 4.0, 3.1, 0), V(D - 2.6, 4.5, 0), V(D - 1.0, 4.4, 0), V(D - .5, 3.5, 0)], [V(D + .8, 1.5, 0), V(D + 2.2, 1.4, 0), V(D + 3.6, 3.2, 0), V(E - 1.2, 5.3, 0), V(E + .1, 5.3, 0), V(E + .3, 4.2, 0)]].map(p => { const c = new T.CatmullRomCurve3(p); add(new T.TubeGeometry(c, 60, .3, 14), glass); for (let i = 1; i < 6; i++) { const r = add(new T.TorusGeometry(.33, .05, 8, 24), navy); r.position.copy(c.getPointAt(i / 6)); r.lookAt(P1.copy(r.position).add(c.getTangentAt(i / 6))); } return c; });
+  const tubes = [[V(G + .3, .75, 0), V(G + 1.6, .8, 0), V(G + 3.0, 2.6, 0), V(G + 4.2, 3.5, 0), V(W - 2.2, 3.3, 0), V(W - 1.9, 2.6, 0)], [V(W + 2.2, 1.7, 0), V(W + 3, 1.6, 0), V(W + 4.0, 3.1, 0), V(D - 2.6, 4.5, 0), V(D - 1.0, 4.4, 0), V(D - .5, 3.5, 0)], [V(D + .8, 1.5, 0), V(D + 2.2, 1.4, 0), V(D + 3.6, 3.2, 0), V(E - 1.2, 5.3, 0), V(E + .1, 5.3, 0), V(E + .3, 4.2, 0)]].map(p => { const c = new T.CatmullRomCurve3(p); add(new T.TubeGeometry(c, 60, .3, 14), glass); for (let i = 1; i < 6; i++) { const r = add(new T.TorusGeometry(.33, .05, 8, 24), navy); r.position.copy(c.getPointAt(i / 6)); r.lookAt(P1.copy(r.position).add(c.getTangentAt(i / 6))); } return c.getSpacedPoints(96); });
   // moving chips
   const NC = small ? 220 : 380, chips = new T.InstancedMesh(new T.CylinderGeometry(.13, .12, .04, 5), std('#fff', .45), NC); chips.castShadow = true; chips.frustumCulled = false; s.add(chips); const ch = Array.from({ length: NC }, (_, i) => (chips.setColorAt(i, col(['#1d66a8', '#1f9652', '#8ccb52', '#1b1d21', '#e9e4d2'][i % 5])), [rnd(), rnd() - .5, rnd() - .5, rnd() * 6.28, .6 + rnd() * .7]));
   const SEG = [.5, 2.2, 5.5, 2.2, 4.2, 2.2, 3.2], TOT = SEG.reduce((a, b) => a + b);
@@ -213,16 +225,16 @@ function plant(canvas, sec) {
     for (const [o, ax, w] of spin) o.rotation[ax] += w * dt; const u0 = t * .16;
     cleats.forEach((c, i) => { c.position.x = ((i / 9 + u0 * .8) % 1) * 6.4 - 3.2; });
     ride.forEach((m, i) => { const u = (i / 4 + u0 * .4) % 1, k = u < .84 ? u / .84 : 1, d = u < .84 ? 0 : (u - .84) / .16; const lx = -3.1 + k * 6.3, c = Math.cos(.5), q = Math.sin(.5); m.position.set(3.25 + lx * c - .12 * q + d * 1.35, 2.02 + lx * q + .12 * c + .05 + Math.sin(d * 3.1) * .25 - d * d * 1.5, 0); m.rotation.z = .5 * (1 - d) - d * 1.4; m.visible = d < .93; });
-    const pz = surf.geometry.attributes.position; for (let i = 0; i < pz.count; i++) pz.setZ(i, Math.sin(pz.getX(i) * 3 + t * 3) * .035 + Math.sin(pz.getY(i) * 4 - t * 2.3) * .03); pz.needsUpdate = true; surf.geometry.computeVertexNormals();
+    const { position: pz, normal: nz } = surf.geometry.attributes, zp = pz.array, zn = nz.array; for (let i = 0; i < zp.length; i += 3) { const a = zp[i] * 3 + t * 3, b = zp[i + 1] * 4 - t * 2.3; zp[i + 2] = Math.sin(a) * .035 + Math.sin(b) * .03; zn[i] = -Math.cos(a) * .105; zn[i + 1] = -Math.cos(b) * .12; zn[i + 2] = 1; } pz.needsUpdate = nz.needsUpdate = true;
     dr.forEach(([x, z, o], i) => { const u = (o + t * 1.1) % 1; drops.setMatrixAt(i, M4.compose(P1.set(x, 4 - u * u * 1.7, z), Q.identity(), S1.set(1, 1.8, 1))); }); drops.instanceMatrix.needsUpdate = true;
     ch.forEach(([o, a, b, r, k], i) => { let q = ((o + t / TOT) % 1) * TOT, j = 0; while (q > SEG[j]) q -= SEG[j++]; const u = q / SEG[j]; let sc = k;
-      if (j === 0) P1.set(G + a * 1.2, 2.3 - u * u * 1.5, b * 1.2); else if (j % 2) { const c = tubes[(j - 1) / 2]; c.getPointAt(u, P1); P1.y += a * .3; P1.z += b * .34; }
+      if (j === 0) P1.set(G + a * 1.2, 2.3 - u * u * 1.5, b * 1.2); else if (j % 2) { const c = tubes[(j - 1) / 2], q = u * 96, n = Math.min(95, q | 0); P1.lerpVectors(c[n], c[n + 1], q - n); P1.y += a * .3; P1.z += b * .34; }
       else if (j === 2) { const dip = Math.sin(u * 9 + r) * .5; P1.set(W - 1.9 + u * 4.1, u > .94 ? 1.8 : 1.95 + dip * .32 - Math.abs(a) * .5 + (1 - Math.min(1, u * 12)) * .5, b * 1.9 * Math.min(1, u * 8) * Math.min(1, (1 - u) * 10)); }
       else if (j === 4) { const th = -t * 1.5 + r + u * 5, rr = .35 + Math.abs(a) * 1.9, up = Math.sin(th); P1.set(D + Math.cos(th) * rr * .95, 2.5 + (up > .5 ? up * rr : up * rr) - .15, b * 1.5); }
       else { if (u < .3) P1.set(E + .3 + a * .9 * (1 - u * 2.6), 4.3 - u * 5, b * .9 * (1 - u * 2.6)); else { const w = (u - .3) / .7; P1.set(E + .3 + w * (L - 3.6), 2.2 + Math.cos(t * 2.4 + r) * .4, Math.sin(t * 2.4 + r) * .4); sc *= 1 - ease(w) * .85; } }
       Q.setFromAxisAngle(S1.set(Math.sin(r), .5, Math.cos(r)).normalize(), r + t * (j === 2 ? .8 : 2.4)); chips.setMatrixAt(i, M4.compose(P1, Q, S1.setScalar(sc))); }); chips.instanceMatrix.needsUpdate = true;
     pp.forEach(([o, a, b], i) => { const u = (o + t * .62) % 1; if (u < .5) { const w = u * 2; P1.set(X + 4.2 + w * 2, 1.98 - w * .5, b * .8); } else { const w = u * 2 - 1; P1.set(X + 6.2 + w * .75 + a * w * .6, 1.5 + w * .5 - w * w * .75, b * .8); } Q.setFromAxisAngle(S1.set(a, .5, b).normalize(), t * 6 + i); pel.setMatrixAt(i, M4.compose(P1, Q, S1.setScalar(.15))); }); pel.instanceMatrix.needsUpdate = true;
-    v.dirty = !small || (v.n = (v.n | 0) + 1) % 2; const f0 = clamp(v.step, 0, 6), i = Math.min(5, Math.floor(f0)), k = ease(clamp((f0 - i - .12) / .76)), S = shots[i].map((q, j) => mix(q, shots[i + 1][j], k)); for (let j = 0; j < 5; j++) cur[j] = calm ? S[j] : damp(cur[j], S[j], 5, dt);
+    v.dirty = (v.n = (v.n | 0) + 1) % 2 === 1; const f0 = clamp(v.step, 0, 6), i = Math.min(5, Math.floor(f0)), k = ease(clamp((f0 - i - .12) / .76)), S = shots[i].map((q, j) => mix(q, shots[i + 1][j], k)); for (let j = 0; j < 5; j++) cur[j] = calm ? S[j] : damp(cur[j], S[j], 5, dt);
     const nar = v.cam.aspect < 1.25 ? Math.min(2.1, 1.25 / v.cam.aspect * 1.02) : 1, ov = clamp(1 - f0), far = mix(cur[2] * nar, cur[2] * Math.min(1.75, Math.max(1, 1.9 / v.cam.aspect)), ov); s.fog.near = far * 1.1 + 12; s.fog.far = far * 1.5 + 60; v.cam.position.set(cur[0] + Math.sin(t * .3) * .35 - 1.2, cur[1] * mix(1, nar, .5) + 1, far); v.cam.lookAt(cur[3], cur[4] - (v.low || 0), 0); v.key.position.set(cur[3] - 10, 12.5, 4.5); v.key.target.position.set(cur[3], 0, 0); const sh = mix(9.5, 30, ov), c = v.key.shadow.camera; if (Math.abs(c.right - sh) > .2) { c.left = -sh; c.right = sh; c.top = sh; c.bottom = -sh; c.updateProjectionMatrix(); }
   };
   v.layout = () => { v.cam.fov = 30; v.low = 0; }; v.layout(); return v;
